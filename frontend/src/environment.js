@@ -1,8 +1,7 @@
-let IS_PROD = true;
-const server = IS_PROD ?
-    "https://apnacollegebackend.onrender.com" :
+const IS_PROD = process.env.NODE_ENV === 'production';
 
-    "http://localhost:8000"
-
+const server = process.env.REACT_APP_BACKEND_URL || (IS_PROD 
+  ? "https://synergia-signaling-engine.onrender.com" 
+  : "http://localhost:8000");
 
 export default server;

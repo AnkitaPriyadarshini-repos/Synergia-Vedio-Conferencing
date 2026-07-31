@@ -1,119 +1,155 @@
-import { Server } from "socket.io"
+import { Server } from "socket.io";
 
-
-let connections = {}
-let messages = {}
-let timeOnline = {}
+let connections = {};
+let messages = {};
+let timeOnline = {};
+let userMediaState = {};
 
 export const connectToSocket = (server) => {
-    const io = new Server(server, {
-        cors: {
-            origin: "*",
-            methods: ["GET", "POST"],
-            allowedHeaders: ["*"],
-            credentials: true
-        }
+  const io = new Server(server, {
+    cors: {
+      origin: "*",
+      methods: ["GET", "POST"],
+      allowedHeaders: ["*"],
+      credentials: true
+    }
+  });
+
+  io.on("connection", (socket) => {
+    console.log(`[Socket.io] Peer connected: ${socket.id}`);
+
+    socket.on("join-call", (path, username) => {
+      if (!connections[path]) {
+        connections[path] = [];
+      }
+      if (!connections[path].includes(socket.id)) {
+        connections[path].push(socket.id);
+      }
+
+      timeOnline[socket.id] = new Date();
+      userMediaState[socket.id] = {
+        username: username || "Guest Participant",
+        audioMuted: false,
+        videoMuted: false,
+        handRaised: false,
+        isScreenSharing: false
+      };
+
+      // Broadcast to all clients in the room
+      for (let a = 0; a < connections[path].length; a++) {
+        io.to(connections[path][a]).emit("user-joined", socket.id, connections[path], userMediaState);
+      }
+
+      // Send existing messages to newly joined peer
+      if (messages[path]) {
+        messages[path].forEach((msg) => {
+          io.to(socket.id).emit(
+            "chat-message",
+            msg.data,
+            msg.sender,
+            msg["socket-id-sender"],
+            msg.timestamp
+          );
+        });
+      }
     });
 
+    socket.on("signal", (toId, message) => {
+      io.to(toId).emit("signal", socket.id, message);
+    });
 
-    io.on("connection", (socket) => {
+    socket.on("chat-message", (data, sender) => {
+      const [matchingRoom, found] = Object.entries(connections).reduce(
+        ([room, isFound], [roomKey, roomValue]) => {
+          if (!isFound && roomValue.includes(socket.id)) {
+            return [roomKey, true];
+          }
+          return [room, isFound];
+        },
+        ["", false]
+      );
 
-        console.log("SOMETHING CONNECTED")
+      if (found) {
+        if (!messages[matchingRoom]) {
+          messages[matchingRoom] = [];
+        }
 
-        socket.on("join-call", (path) => {
+        const msgObj = {
+          sender: sender || "Anonymous",
+          data: data,
+          "socket-id-sender": socket.id,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        };
 
-            if (connections[path] === undefined) {
-                connections[path] = []
-            }
-            connections[path].push(socket.id)
+        messages[matchingRoom].push(msgObj);
 
-            timeOnline[socket.id] = new Date();
+        connections[matchingRoom].forEach((peerId) => {
+          io.to(peerId).emit(
+            "chat-message",
+            data,
+            msgObj.sender,
+            socket.id,
+            msgObj.timestamp
+          );
+        });
+      }
+    });
 
-            // connections[path].forEach(elem => {
-            //     io.to(elem)
-            // })
+    socket.on("toggle-media", (payload) => {
+      if (userMediaState[socket.id]) {
+        userMediaState[socket.id] = {
+          ...userMediaState[socket.id],
+          ...payload
+        };
+      }
+      const roomKey = Object.keys(connections).find((k) =>
+        connections[k].includes(socket.id)
+      );
+      if (roomKey) {
+        connections[roomKey].forEach((peerId) => {
+          io.to(peerId).emit("media-state-changed", socket.id, userMediaState[socket.id]);
+        });
+      }
+    });
 
-            for (let a = 0; a < connections[path].length; a++) {
-                io.to(connections[path][a]).emit("user-joined", socket.id, connections[path])
-            }
+    socket.on("raise-hand", (isRaised) => {
+      if (userMediaState[socket.id]) {
+        userMediaState[socket.id].handRaised = isRaised;
+      }
+      const roomKey = Object.keys(connections).find((k) =>
+        connections[k].includes(socket.id)
+      );
+      if (roomKey) {
+        connections[roomKey].forEach((peerId) => {
+          io.to(peerId).emit("peer-hand-raised", socket.id, isRaised);
+        });
+      }
+    });
 
-            if (messages[path] !== undefined) {
-                for (let a = 0; a < messages[path].length; ++a) {
-                    io.to(socket.id).emit("chat-message", messages[path][a]['data'],
-                        messages[path][a]['sender'], messages[path][a]['socket-id-sender'])
-                }
-            }
+    socket.on("disconnect", () => {
+      console.log(`[Socket.io] Peer disconnected: ${socket.id}`);
 
-        })
+      for (const [roomKey, peers] of Object.entries(connections)) {
+        if (peers.includes(socket.id)) {
+          const index = peers.indexOf(socket.id);
+          peers.splice(index, 1);
 
-        socket.on("signal", (toId, message) => {
-            io.to(toId).emit("signal", socket.id, message);
-        })
+          peers.forEach((peerId) => {
+            io.to(peerId).emit("user-left", socket.id);
+          });
 
-        socket.on("chat-message", (data, sender) => {
+          if (peers.length === 0) {
+            delete connections[roomKey];
+            delete messages[roomKey];
+          }
+          break;
+        }
+      }
 
-            const [matchingRoom, found] = Object.entries(connections)
-                .reduce(([room, isFound], [roomKey, roomValue]) => {
+      delete timeOnline[socket.id];
+      delete userMediaState[socket.id];
+    });
+  });
 
-
-                    if (!isFound && roomValue.includes(socket.id)) {
-                        return [roomKey, true];
-                    }
-
-                    return [room, isFound];
-
-                }, ['', false]);
-
-            if (found === true) {
-                if (messages[matchingRoom] === undefined) {
-                    messages[matchingRoom] = []
-                }
-
-                messages[matchingRoom].push({ 'sender': sender, "data": data, "socket-id-sender": socket.id })
-                console.log("message", matchingRoom, ":", sender, data)
-
-                connections[matchingRoom].forEach((elem) => {
-                    io.to(elem).emit("chat-message", data, sender, socket.id)
-                })
-            }
-
-        })
-
-        socket.on("disconnect", () => {
-
-            var diffTime = Math.abs(timeOnline[socket.id] - new Date())
-
-            var key
-
-            for (const [k, v] of JSON.parse(JSON.stringify(Object.entries(connections)))) {
-
-                for (let a = 0; a < v.length; ++a) {
-                    if (v[a] === socket.id) {
-                        key = k
-
-                        for (let a = 0; a < connections[key].length; ++a) {
-                            io.to(connections[key][a]).emit('user-left', socket.id)
-                        }
-
-                        var index = connections[key].indexOf(socket.id)
-
-                        connections[key].splice(index, 1)
-
-
-                        if (connections[key].length === 0) {
-                            delete connections[key]
-                        }
-                    }
-                }
-
-            }
-
-
-        })
-
-
-    })
-
-
-    return io;
-}
+  return io;
+};

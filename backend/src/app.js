@@ -1,39 +1,72 @@
 import express from "express";
 import { createServer } from "node:http";
-
 import { Server } from "socket.io";
-
 import mongoose from "mongoose";
-import { connectToSocket } from "./controllers/socketManager.js";
-
 import cors from "cors";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+import dotenv from "dotenv";
+import { connectToSocket } from "./controllers/socketManager.js";
 import userRoutes from "./routes/users.routes.js";
+
+dotenv.config();
 
 const app = express();
 const server = createServer(app);
 const io = connectToSocket(server);
 
+// Security & Middleware
+app.use(helmet({
+  contentSecurityPolicy: false, // allow WebRTC media & inline scripts
+}));
 
-app.set("port", (process.env.PORT || 8000))
-app.use(cors());
-app.use(express.json({ limit: "40kb" }));
-app.use(express.urlencoded({ limit: "40kb", extended: true }));
+app.use(cors({
+  origin: "*",
+  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+  credentials: true
+}));
 
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 mins
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+app.use(limiter);
+app.use(express.json({ limit: "50kb" }));
+app.use(express.urlencoded({ limit: "50kb", extended: true }));
+
+// Health Check Endpoint
+app.get("/health", (req, res) => {
+  res.status(200).json({
+    status: "ok",
+    service: "Synergia WebRTC Signaling & API Engine",
+    timestamp: new Date().toISOString(),
+    uptime: process.uptime()
+  });
+});
+
+// API Routes
 app.use("/api/v1/users", userRoutes);
 
+const PORT = process.env.PORT || 8000;
+const MONGO_URI = process.env.MONGO_URI || "mongodb+srv://ankita100:8aNziMQ3nOUl6fnu@cluster0.dohuqsg.mongodb.net/synergia";
+
 const start = async () => {
-    app.set("mongo_user")
-    const connectionDb = await mongoose.connect("mongodb+srv://ankita100:8aNziMQ3nOUl6fnu@cluster0.dohuqsg.mongodb.net/")
+  try {
+    const connectionDb = await mongoose.connect(MONGO_URI);
+    console.log(`[Synergia Backend] MongoDB Connected Host: ${connectionDb.connection.host}`);
+  } catch (err) {
+    console.warn(`[Synergia Backend] MongoDB connection warning: ${err.message}. Running in signaling-only mode.`);
+  }
 
-    console.log(`MONGO Connected DB HOst: ${connectionDb.connection.host}`)
-    server.listen(app.get("port"), () => {
-        console.log("LISTENIN ON PORT 8000")
-    });
-
-
-
-}
-
-
+  server.listen(PORT, () => {
+    console.log(`[Synergia Backend] Server listening on port ${PORT}`);
+  });
+};
 
 start();
+
+export { app, server, io };
